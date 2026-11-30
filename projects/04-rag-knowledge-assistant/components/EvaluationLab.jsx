@@ -43,7 +43,9 @@ export default function EvaluationLab({ docs, ready, disabled }) {
     setError("");
     setResults([]);
     setProgress(0);
-    const prepared = cases.map((item) => {
+    let prepared;
+    try {
+      prepared = cases.map((item) => {
       const selected = docs.find((doc) => doc.id === item.expectedDocumentId);
       if (item.question.trim().length < 3) throw new Error("Every question needs at least 3 characters.");
       if (!selected) throw new Error("Select an indexed gold document for every question.");
@@ -52,7 +54,11 @@ export default function EvaluationLab({ docs, ready, disabled }) {
         throw new Error("Choose a valid PDF page or leave the page blank.");
       }
       return { ...item, expectedPageNumber: page, question: item.question.trim() };
-    });
+      });
+    } catch (reason) {
+      setError(reason.message);
+      return;
+    }
     const request = new AbortController();
     controller.current = request;
     setRunning(true);
