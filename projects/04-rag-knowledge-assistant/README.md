@@ -288,3 +288,35 @@ The server processes Ollama's NDJSON incrementally and forwards token text to th
 - Streaming improves the perception of responsiveness but **does not guarantee faster model inference** or higher quality.
 - On Stop, ongoing database/embedding work may already have been started and may complete before the cancellation is observed. The upstream Ollama streaming request is abortable.
 - This is still a single-user educational prototype, not a secured public multi-tenant API.
+
+## V5 milestone — RAG evaluation lab (local, reproducible)
+
+Open the **Evaluate RAG** tab to run a labeled question suite against whichever backend is configured in `.env.local` (`RAG_STORAGE=file` or `RAG_STORAGE=postgres`). This feature never alters the document index or database schema.
+
+### Label a case
+
+- Write a question about a fact you know exists in an indexed document.
+- Choose the *expected* document. For a PDF you can also specify the expected page number. Blank page means any passage from the selected document is acceptable.
+- Choose Top 1, 3 or 5 retrieval. Up to 10 cases run **sequentially**, to avoid concurrent Ollama inference on an 8 GB laptop.
+- Optionally enable **Generate answers** and supply an expected literal answer phrase. Generation is off by default because it is slower.
+- Select **Run tests** and inspect individual returned documents, pages, ranks, cosine similarity and timings.
+
+### Metrics and limitations
+
+- **Single-target Recall@K (Hit@K)**: fraction of labeled questions where at least one of the first K passages matches the gold document/page. This is not full multi-relevant-document recall.
+- **MRR@K**: mean reciprocal rank of the first matched passage within the retrieved K.
+- **P50/P95 total latency**: nearest-rank percentiles of observed *server-side* request duration (embedding + retrieval + optionally generation). Network/browser latency is not included.
+- **Citation format valid**: every bracketed numeric reference is within the retrieved source range, and at least one such reference exists. This does **not** verify cited claims are factually supported.
+- **Expected phrase match**: a case-insensitive literal substring check against a manually chosen phrase. This is not semantic correctness or an AI judge.
+- **Groundedness**: must still be manually checked against the displayed retrieved evidence. Similarity percentage is *not* calibrated confidence.
+
+The evaluation suite is kept in React state for this local V5 MVP; it is not saved to the database, exported or uploaded to a third-party service. Stopping a suite aborts the active browser request and prevents remaining cases from starting, but an in-flight server-side embedding or generation may continue running. All indexed document text stays in the existing configured local backend.
+
+### Acceptance test
+
+1. Upload the existing two-page RAG PDF (if not already indexed). Label the question `What is the acceptance code mentioned on page 2?` with that PDF and expected page **2**.
+2. Run Top 3 with generation **off**. Confirm a hit at the corresponding rank and source page shown in the case result.
+3. Turn on generation, set expected phrase `CITATION-PAGE-TWO-731`, and re-run. Check answer phrase, displayed evidence and bracketed citation numbers.
+4. Add a second question with an intentionally incorrect page label. Confirm Recall@K decreases; do not interpret it as model hallucination.
+5. Verify both the old **Ask knowledge base** streaming tab and **Add document** PDF/TXT workflows are still functional.
+6. Run `npm test` and `npm run build`, then inspect the PostgreSQL integration CI check before merging the PR.
