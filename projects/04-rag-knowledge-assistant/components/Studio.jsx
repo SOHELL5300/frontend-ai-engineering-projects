@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import EvaluationLab from "./EvaluationLab";
 
 const SAMPLE = "Retrieval augmented generation, or RAG, connects a language model to outside documents. During indexing, the app splits a document into overlapping chunks, makes embedding vectors, and stores them. During retrieval, the app embeds the question and compares it with indexed chunks using cosine similarity. The best chunks are included in the chat model prompt to produce a source-grounded answer. Students should inspect the citations because a generated answer can still be incorrect. A similarity score is not a calibrated confidence score. Production applications also require authentication, tenant isolation, monitoring, evaluation, and durable vector storage.";
 const MAX_PDF_BYTES = 4 * 1024 * 1024;
@@ -271,11 +272,12 @@ export default function Studio() {
         <nav aria-label="Knowledge studio workspace">
           <button type="button" className={tab === "ask" ? "active" : ""} onClick={() => setTab("ask")}>✦ Ask knowledge base</button>
           <button type="button" className={tab === "add" ? "active" : ""} onClick={() => setTab("add")}>＋ Add document</button>
+          <button type="button" className={tab === "evaluate" ? "active" : ""} onClick={() => setTab("evaluate")}>▤ Evaluate RAG</button>
         </nav>
         {error && <div role="alert" className="error">{error} <button type="button" aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
         {notice && <div role="status" className="notice">{notice} <button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div>}
         <div className="inside">
-          {tab === "add" ? <>
+          {tab === "evaluate" ? <EvaluationLab docs={docs} ready={ready} disabled={!!loading}/> : tab === "add" ? <>
             <small>INDEXING / STEP 01</small>
             <h2>Build your knowledge base.</h2>
             <p>Choose a source type. Content is chunked, embedded by Ollama, and stored in your local knowledge index.</p>
