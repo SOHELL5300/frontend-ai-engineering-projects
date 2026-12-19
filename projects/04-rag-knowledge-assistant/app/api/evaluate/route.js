@@ -13,6 +13,8 @@ function validate(input) {
   const expectedPhrase = typeof input?.expectedPhrase === "string" ? input.expectedPhrase.trim() : "";
   const topK = input?.topK ?? 3;
   const generate = input?.generate === true;
+  const strategy = input?.strategy ?? "semantic";
+  if (strategy !== "semantic" && strategy !== "hybrid") throw new Error("Strategy must be semantic or hybrid.");
   if (question.length < 3 || question.length > 500) throw new Error("Question must be 3–500 characters.");
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expectedDocumentId)) {
     throw new Error("Choose a valid indexed document.");
@@ -22,7 +24,7 @@ function validate(input) {
   }
   if (![1, 3, 5].includes(topK)) throw new Error("topK must be 1, 3 or 5.");
   if (expectedPhrase.length > 200) throw new Error("Expected phrase must be at most 200 characters.");
-  return { question, expectedDocumentId, expectedPageNumber, expectedPhrase, topK, generate };
+  return { question, expectedDocumentId, expectedPageNumber, expectedPhrase, topK, generate, strategy };
 }
 
 export async function POST(request) {
@@ -45,7 +47,7 @@ export async function POST(request) {
     const start = performance.now();
     const [queryVector] = await embedTexts([input.question]);
     const embeddedAt = performance.now();
-    const hits = await retrieveChunks(queryVector, EMBED_MODEL, { topK: input.topK, minScore: 0.16 });
+    const hits = await retrieveChunks(queryVector, EMBED_MODEL, { topK: input.topK, minScore: 0.16, strategy: input.strategy, question: input.question });
     const retrievedAt = performance.now();
     const retrieval = scoreRetrieval(hits, {
       documentId: input.expectedDocumentId, pageNumber: input.expectedPageNumber,
@@ -64,12 +66,17 @@ export async function POST(request) {
       question: input.question,
       gold: { documentId: gold.id, title: gold.title, pageNumber: input.expectedPageNumber },
       topK: input.topK,
+      strategy: input.strategy,
       storageMode: storageMode(),
       embedModel: EMBED_MODEL,
       retrieval,
       sources: hits.map((hit, index) => ({
         citation: index + 1, documentId: hit.documentId, title: hit.title,
         pageNumber: hit.pageNumber, chunkIndex: hit.chunkIndex, similarity: Number(hit.score.toFixed(3)),
+        ...(input.strategy === "hybrid" ? {
+          semanticRank: hit.semanticRank, keywordRank: hit.keywordRank,
+          fusionScore: Number(hit.fusionScore.toFixed(5)),
+        } : {}),
       })),
       timings: {
         embeddingMs: Math.round(embeddedAt - start),
@@ -81,7 +88,7 @@ export async function POST(request) {
     };
     // Log durations/metrics only; never log document content, prompts, expected answers or database credentials.
     console.info("[RAG] Evaluation", {
-      storageMode: result.storageMode, topK: input.topK, hit: retrieval.hit,
+      storageMode: result.storageMode, strategy: input.strategy, topK: input.topK, hit: retrieval.hit,
       latencyMs: result.timings, generationRequested: input.generate,
     });
     return Response.json(result, { headers: { "cache-control": "no-store" } });

@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { queryTerms } from "./hybrid.mjs";
 
 let pool;
 
@@ -129,6 +130,43 @@ export async function searchPostgresChunks(vector, model, options = {}) {
       documentId: row.document_id, title: row.title, sourceType: row.source_type,
       chunkIndex: row.chunk_index, pageNumber: row.page_number,
       text: row.content, score: Number(row.similarity),
+    }));
+  } catch (error) { throw safeError(error); }
+}
+
+/**
+ * PostgreSQL full-text keyword candidates. FTS operates on text in the existing
+ * rag_chunks table, so V6 requires NO schema migration. Parameterized queries
+ * prevent supplied search terms from being interpreted as SQL.
+ */
+export async function searchPostgresKeywordChunks(vector, model, question, options = {}) {
+  const topK = options.topK ?? 10;
+  if (!Number.isInteger(topK) || topK < 1 || topK > 10) {
+    throw new StorageError("Invalid lexical retrieval depth.", 400, "SEARCH_OPTIONS");
+  }
+  const terms = queryTerms(question);
+  if (!terms.length) return [];
+  const queryVector = vectorLiteral(vector);
+  const searchText = terms.join(" OR ");
+  const sql = [
+    "WITH matching AS MATERIALIZED (",
+    " SELECT d.id AS document_id,d.title,d.source_type,c.chunk_index,c.page_number,c.content,c.embedding,",
+    " to_tsvector('english', c.content) AS lexemes",
+    " FROM rag_chunks c JOIN rag_documents d ON d.id=c.document_id",
+    " WHERE d.embed_model=$2 AND c.embedding_dims=$3",
+    "), search_query AS (SELECT websearch_to_tsquery('english',$4) AS tsq)",
+    "SELECT m.document_id,m.title,m.source_type,m.chunk_index,m.page_number,m.content,",
+    " 1-(m.embedding <=> $1::vector) AS similarity, ts_rank_cd(m.lexemes,s.tsq) AS lexical_rank",
+    " FROM matching m CROSS JOIN search_query s WHERE m.lexemes @@ s.tsq",
+    " ORDER BY lexical_rank DESC, similarity DESC, m.document_id, m.chunk_index LIMIT $5",
+  ].join(" ");
+  try {
+    const result = await connectionPool().query(sql, [queryVector, model, vector.length, searchText, topK]);
+    return result.rows.map(row => ({
+      documentId: row.document_id, title: row.title, sourceType: row.source_type,
+      chunkIndex: row.chunk_index, pageNumber: row.page_number,
+      text: row.content, score: Number(row.similarity),
+      keywordScore: Number(row.lexical_rank),
     }));
   } catch (error) { throw safeError(error); }
 }

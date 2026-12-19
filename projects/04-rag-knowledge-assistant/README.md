@@ -320,3 +320,55 @@ The evaluation suite is kept in React state for this local V5 MVP; it is not sav
 4. Add a second question with an intentionally incorrect page label. Confirm Recall@K decreases; do not interpret it as model hallucination.
 5. Verify both the old **Ask knowledge base** streaming tab and **Add document** PDF/TXT workflows are still functional.
 6. Run `npm test` and `npm run build`, then inspect the PostgreSQL integration CI check before merging the PR.
+
+## V6: Hybrid retrieval and ranking comparison
+
+The default remains **semantic-only** to preserve older behavior. Switch the
+**Ask knowledge base → Retrieval strategy** selector to **Hybrid + reciprocal-rank fusion**
+to combine semantic vector similarity with keyword matching, without loading a
+larger model or modifying any stored documents.
+
+- **Semantic retrieval**: existing cosine similarity and the 0.16 similarity
+  threshold, up to 10 candidates.
+- **Keyword retrieval**: local JSON mode uses token overlap; PostgreSQL uses
+  built-in `to_tsvector`, `websearch_to_tsquery`, and text-ranking functions.
+  This is lexical retrieval, **not** an embedding-based cross-encoder reranker.
+- **Fusion / reranking**: Reciprocal Rank Fusion (RRF, rank constant 60)
+  combines up to ten candidates from each ranking, deduplicates by document
+  and chunk index, and selects the top K. Keyword-only hits can appear even
+  if semantic similarity is below the cutoff; this helps exact identifiers.
+- **Citations**: source order [1], [2], ... reflects the fused result list.
+  For hybrid sources, the UI reports their original semantic/keyword ranks.
+  Similarity scores are still raw cosine scores, **not** RRF confidence.
+
+### Compare methods with V5
+
+In **Evaluate RAG**, set **Retrieval method → Compare both (retrieval only)**.
+The panel submits each labeled question once to semantic and once to hybrid
+retrieval, then displays each method's Hit/Recall@K, MRR@K, and P50/P95
+latency. Comparison deliberately disables answer generation to avoid wasting
+resources on duplicate Ollama generations. The same gold document and page
+apply to both methods. Latency includes embedding separately for each request;
+caching and first-model-load effects make it unsuitable as a precise
+microbenchmark.
+
+For a more meaningful test than a single page-2 example, label 5–10
+questions covering exact codes, ordinary concepts, paraphrased questions,
+and distractors. **Hybrid is not guaranteed to outperform semantic**: use
+your own labeled results to decide whether to enable it by default.
+
+Both `RAG_STORAGE=file` and `RAG_STORAGE=postgres` work without new
+database migrations, external services, API keys or model downloads.
+Existing `/api/ask` and streaming clients default to `semantic`
+unless the optional JSON `strategy: "hybrid"` is specified.
+
+### V6 acceptance
+
+1. Test `npm test`, PostgreSQL integration CI, and `npm run build`.
+2. Ask the PDF acceptance-code question in both modes; verify Page 2 and
+   citation [1] when it is ranked first.
+3. Test streaming, Stop and Retry with both strategies.
+4. On **Evaluate RAG**, compare both for the same test cases. Confirm no
+   generation occurs during comparison and inspect individual ranks.
+5. Test legacy semantic mode and PDF/TXT ingestion regressions.
+6. Do not merge before these tests and local checks pass.
