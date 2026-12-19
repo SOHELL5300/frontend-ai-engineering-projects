@@ -1,4 +1,5 @@
 import test from "node:test";
+import { retrieveChunks } from "../lib/repository.mjs";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { listPostgresDocuments, countPostgresDocuments, savePostgresDocument, deletePostgresDocument, searchPostgresChunks, searchPostgresKeywordChunks } from "../lib/postgres.mjs";
@@ -34,6 +35,18 @@ test("pgvector integration: CRUD, deduplication, cosine search and page citation
     assert.ok(lexical.some(hit => hit.documentId === doc.id && hit.pageNumber === 2),
       "PostgreSQL keyword search must retrieve the page-2 acceptance code");
     assert.deepEqual(await searchPostgresKeywordChunks([1,0,0], model, "the and is"), []);
+    const previous = process.env.RAG_STORAGE;
+    try {
+      process.env.RAG_STORAGE = "postgres";
+      for (const strategy of ["semantic", "hybrid"]) {
+        const results = await retrieveChunks([1,0,0], model, { strategy, topK: 3, question: "What is the acceptance code?" });
+        assert.equal(results[0].pageNumber, 2);
+        if (strategy === "hybrid") assert.equal(results[0].keywordRank, 1);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.RAG_STORAGE;
+      else process.env.RAG_STORAGE = previous;
+    }
   } finally {
     assert.equal(await deletePostgresDocument(doc.id), true);
     assert.equal(await deletePostgresDocument(doc.id), false);

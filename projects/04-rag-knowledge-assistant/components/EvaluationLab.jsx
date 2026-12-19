@@ -18,7 +18,7 @@ const freshCase = (documentId = "") => ({
   expectedPageNumber: "", expectedPhrase: "",
 });
 
-export default function EvaluationLab({ docs, ready, disabled }) {
+export default function EvaluationLab({ docs, ready, disabled, localFetch }) {
   const [cases, setCases] = useState(() => [freshCase()]);
   const [topK, setTopK] = useState(3);
   const [strategy, setStrategy] = useState("compare");
@@ -66,23 +66,20 @@ export default function EvaluationLab({ docs, ready, disabled }) {
     try {
       // Sequential execution avoids multiple Ollama model generations on low-memory laptops.
       for (const [index, item] of prepared.entries()) {
-        const strategies = strategy === "compare" ? ["semantic", "hybrid"] : [strategy];
-        for (const method of strategies) {
-          if (request.signal.aborted) break;
-          const response = await fetch("/api/evaluate", {
-            method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ question: item.question, expectedDocumentId: item.expectedDocumentId,
-              expectedPageNumber: item.expectedPageNumber, expectedPhrase: item.expectedPhrase, topK,
-              // Comparison intentionally runs retrieval only, avoiding two expensive model generations.
-              generate: generate && strategy !== "compare", strategy: method }),
-            signal: request.signal,
-          });
-          const payload = await response.json();
-          if (!response.ok) throw new Error("Case " + (index + 1) + " (" + method + "): " + (payload.error || "Evaluation failed."));
-          if (request.signal.aborted) break;
-          setResults((current) => [...current, { ...payload, id: item.id + "-" + method }]);
-        }
-        if (!request.signal.aborted) setProgress(index + 1);
+        request.signal.throwIfAborted();
+        const response = await localFetch("/api/evaluate", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ question: item.question, expectedDocumentId: item.expectedDocumentId,
+            expectedPageNumber: item.expectedPageNumber, expectedPhrase: item.expectedPhrase, topK,
+            generate: generate && strategy !== "compare", strategy }),
+          signal: request.signal,
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error("Case " + (index + 1) + " failed. " + (payload.error || "Evaluation failed."));
+        request.signal.throwIfAborted();
+        const rows = strategy === "compare" ? payload.results : [payload];
+        setResults((current) => [...current, ...rows.map(row => ({ ...row, id: item.id + "-" + row.strategy }))]);
+        setProgress(index + 1);
       }
     } catch (reason) {
       if (!request.signal.aborted) setError(reason.message);
@@ -110,7 +107,7 @@ export default function EvaluationLab({ docs, ready, disabled }) {
   const phraseRate = average(phrased, (x) => x.answer.expectedPhraseMatch ? 1 : 0);
 
   return <section className="eval-panel" aria-label="RAG evaluation lab">
-    <small>EVALUATION / V6</small>
+    <small>EVALUATION / V7</small>
     <h2>Compare semantic and hybrid retrieval.</h2>
     <p>Build a small labeled test suite. Select the document—and optionally the PDF page—that should be returned for each question. Run retrieval first; enable generation only when needed.</p>
     <div className="eval-options">
@@ -122,7 +119,7 @@ export default function EvaluationLab({ docs, ready, disabled }) {
         </select>
       </label>
       <label htmlFor="eval-topk">RETRIEVAL DEPTH
-        <select id="eval-topk" value={topK} disabled={running} onChange={(e) => setTopK(Number(e.target.value))}>
+        <select id="eval-topk" value={topK} disabled={running} onChange={(e) => { setTopK(Number(e.target.value)); setResults([]); }}>
           <option value={1}>Top 1</option><option value={3}>Top 3</option><option value={5}>Top 5</option>
         </select>
       </label>
@@ -131,7 +128,7 @@ export default function EvaluationLab({ docs, ready, disabled }) {
         Generate answers (slower)
       </label>
     </div>
-    {strategy === "compare" && <p className="eval-note">Compare mode runs both methods sequentially against the same labeled questions. Generation is disabled in compare mode. Timing includes a separate embedding request for each method; warm-model/cache effects can change latency.</p>}
+    {strategy === "compare" && <p className="eval-note">Compare mode runs both methods sequentially against the same labeled questions. Generation is disabled in compare mode. Each question is embedded once. Each total includes that shared time plus the selected search time.</p>}
     <p className="eval-note">Single-target Recall@K equals Hit@K: did the expected document/page appear in the first K passages? MRR measures the rank of its first occurrence. Citation validation checks reference numbers only, not whether claims are true.</p>
     <div className="eval-cases">
       {cases.map((item, i) => {
@@ -154,7 +151,7 @@ export default function EvaluationLab({ docs, ready, disabled }) {
               <input type="number" min={1} max={doc?.pageCount || 30} disabled={running || doc?.sourceType !== "pdf"} value={item.expectedPageNumber} placeholder="Any" onChange={(e) => updateCase(item.id, { expectedPageNumber: e.target.value })}/>
             </label>
           </div>
-          {generate && <label>EXPECTED ANSWER PHRASE (OPTIONAL)
+          {generate && strategy !== "compare" && <label>EXPECTED ANSWER PHRASE (OPTIONAL)
             <input disabled={running} maxLength={200} value={item.expectedPhrase} placeholder="CITATION-PAGE-TWO-731" onChange={(e) => updateCase(item.id, { expectedPhrase: e.target.value })}/>
           </label>}
         </div>;

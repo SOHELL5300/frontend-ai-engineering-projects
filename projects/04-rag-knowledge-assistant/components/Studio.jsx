@@ -6,14 +6,9 @@ import EvaluationLab from "./EvaluationLab";
 const SAMPLE = "Retrieval augmented generation, or RAG, connects a language model to outside documents. During indexing, the app splits a document into overlapping chunks, makes embedding vectors, and stores them. During retrieval, the app embeds the question and compares it with indexed chunks using cosine similarity. The best chunks are included in the chat model prompt to produce a source-grounded answer. Students should inspect the citations because a generated answer can still be incorrect. A similarity score is not a calibrated confidence score. Production applications also require authentication, tenant isolation, monitoring, evaluation, and durable vector storage.";
 const MAX_PDF_BYTES = 4 * 1024 * 1024;
 
-async function api(url, options = {}) {
-  const response = await fetch(url, { cache: "no-store", ...options });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(data.error || "Request failed.");
-  return data;
-}
-
 export default function Studio() {
+  const token = useRef("");
+  const [locked, setLocked] = useState(false);
   const [docs, setDocs] = useState([]);
   const [health, setHealth] = useState(null);
   const [tab, setTab] = useState("ask");
@@ -32,15 +27,31 @@ export default function Studio() {
   const [answerStatus, setAnswerStatus] = useState("idle");
   useEffect(() => () => controllerRef.current?.abort(), []);
 
+  const localFetch = useCallback(async (path, options = {}) => {
+    const headers = new Headers(options.headers);
+    if (token.current) headers.set("authorization", "Bearer " + token.current);
+    const response = await fetch(path, { ...options, headers, cache: "no-store", redirect: "error" });
+    if (response.status === 401) setLocked(true);
+    return response;
+  }, []);
+  const api = useCallback(async (path, options) => {
+    const response = await localFetch(path, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(data.error || "Request failed.");
+    return data;
+  }, [localFetch]);
+
   const refresh = useCallback(async () => {
+    setError("");
     try {
       const [documents, status] = await Promise.all([api("/api/documents"), api("/api/health")]);
       setDocs(documents.documents);
       setHealth(status);
+      setLocked(false);
     } catch (reason) {
       setError(reason.message);
     }
-  }, []);
+  }, [api]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -83,11 +94,11 @@ export default function Studio() {
     setLastQuestion(prompt);
     setError("");
     setNotice("");
-    setResult({ answer: "", sources: [], grounded: false });
+    setResult({ answer: "", sources: [], grounded: false, strategy: retrievalStrategy });
     setLoading("ask");
     setAnswerStatus("retrieving");
     try {
-      const response = await fetch("/api/ask/stream", {
+      const response = await localFetch("/api/ask/stream", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question: prompt, strategy: retrievalStrategy }),
@@ -104,7 +115,7 @@ export default function Studio() {
       let buffer = "";
       let completed = false;
       function processLine(line) {
-        if (!line.trim()) return;
+        if (controller.signal.aborted || controllerRef.current !== controller || !line.trim()) return;
         const event = JSON.parse(line);
         if (event.type === "error") throw new Error(event.message || "Generation failed.");
         if (event.type === "sources") {
@@ -217,6 +228,25 @@ export default function Studio() {
   const ready = health?.online && health?.chatReady && health?.embedReady;
   const chunkCount = docs.reduce((sum, doc) => sum + doc.chunkCount, 0);
 
+  if (locked) return <main className="shell">
+    <section className="hero">
+      <small>KNOWLEDGE STUDIO</small>
+      <h1>Unlock your library</h1>
+      <p>Use the access token you set in .env.local. Reload to clear it from this tab.</p>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        token.current = event.currentTarget.elements.token.value.trim();
+        event.currentTarget.reset();
+        void refresh();
+      }}>
+        <label htmlFor="token">LOCAL ACCESS TOKEN</label>
+        <input id="token" name="token" type="password" autoComplete="off" required maxLength={128}/>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" className="primary">Unlock</button>
+      </form>
+    </section>
+  </main>;
+
   return <main className="shell">
     <header>
       <a href="https://frontendaiengineer.com" target="_blank" rel="noreferrer" className="brand">
@@ -278,7 +308,7 @@ export default function Studio() {
         {error && <div role="alert" className="error">{error} <button type="button" aria-label="Dismiss error" onClick={() => setError("")}>×</button></div>}
         {notice && <div role="status" className="notice">{notice} <button type="button" aria-label="Dismiss notice" onClick={() => setNotice("")}>×</button></div>}
         <div className="inside">
-          {tab === "evaluate" ? <EvaluationLab docs={docs} ready={ready} disabled={!!loading}/> : tab === "add" ? <>
+          {tab === "evaluate" ? <EvaluationLab localFetch={localFetch} docs={docs} ready={ready} disabled={!!loading}/> : tab === "add" ? <>
             <small>INDEXING / STEP 01</small>
             <h2>Build your knowledge base.</h2>
             <p>Choose a source type. Content is chunked, embedded by Ollama, and stored in your local knowledge index.</p>
@@ -323,8 +353,8 @@ export default function Studio() {
               <label htmlFor="retrieval-strategy">RETRIEVAL STRATEGY</label>
               <select id="retrieval-strategy" value={retrievalStrategy} disabled={loading === "ask"}
                 onChange={(event) => setRetrievalStrategy(event.target.value)}>
-                <option value="semantic">Semantic search (V5 baseline)</option>
-                <option value="hybrid">Hybrid search + reciprocal-rank fusion (V6)</option>
+                <option value="semantic">Semantic search</option>
+                <option value="hybrid">Hybrid search + reciprocal-rank fusion</option>
               </select>
               <label htmlFor="question">YOUR QUESTION</label>
               <textarea id="question" rows={3} maxLength={500} value={question} onChange={(event) => setQuestion(event.target.value)}/>
@@ -334,14 +364,14 @@ export default function Studio() {
             </form>
             {result ? <div className="answer" aria-live="polite">
               <div className="answerheader">
-                <span>✦ AI ANSWER · {retrievalStrategy === "hybrid" ? "Hybrid" : "Semantic"}</span>
+                <span>✦ AI ANSWER · {result.strategy === "hybrid" ? "Hybrid" : "Semantic"}</span>
                 <span>{answerStatus === "retrieving" ? "Retrieving sources…" : answerStatus === "generating" ? "Generating…" : answerStatus === "stopped" ? "Stopped" : answerStatus === "error" ? "Interrupted" : "Complete"} · {result.sources.length} source passages</span>
               </div>
-              <article>{result.answer || (answerStatus === "retrieving" ? "Searching your knowledge base…" : "Preparing your answer…")}</article>
+              <article>{result.answer || (answerStatus === "stopped" ? "Stopped before the first token." : answerStatus === "error" ? "No answer received." : answerStatus === "retrieving" ? "Searching your knowledge base…" : "Preparing your answer…")}</article>
               <div className="stream-actions">
                 {loading === "ask" ? <button type="button" className="stop-stream" onClick={stopAnswer}>■ Stop generation</button> : null}
                 {!loading && lastQuestion ? <button type="button" className="retry-stream" onClick={retryAnswer}>↻ Retry question</button> : null}
-                <span>Source citations appear as passages are retrieved.</span>
+                <span>Open the cited passages to verify the answer.</span>
               </div>
               {!!result.sources.length && <div className="sources">
                 <h3>Retrieved evidence</h3>
