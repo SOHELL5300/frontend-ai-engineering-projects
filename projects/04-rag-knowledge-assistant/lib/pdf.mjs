@@ -17,6 +17,9 @@ export function validatePdfFile(file) {
   if (!file || typeof file.arrayBuffer !== "function" || typeof file.name !== "string") {
     throw new PdfIngestionError("Choose a PDF document to upload.", 400, "PDF_REQUIRED");
   }
+  if (file.name.length > 255 || /[\\/\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(file.name)) {
+    throw new PdfIngestionError("Choose a short, plain PDF filename.", 400, "PDF_NAME");
+  }
   if (!/\.pdf$/i.test(file.name) || (file.type && !["application/pdf", "application/octet-stream"].includes(file.type))) {
     throw new PdfIngestionError("Only PDF files are supported by this upload.", 415, "PDF_TYPE");
   }
@@ -55,7 +58,7 @@ export async function extractPdfPages(bytes, options = {}) {
       // Keep PDF.js/Canvas off the client bundle; Next.js externalizes this dependency.
       await import("pdf-parse/worker");
       const { PDFParse } = await import("pdf-parse");
-      parser = new PDFParse({ data: bytes });
+      parser = new PDFParse({ data: bytes, isEvalSupported: false, verbosity: 0 });
     }
     const metadata = await parser.getInfo();
     const pageCount = metadata?.total;
@@ -76,6 +79,12 @@ export async function extractPdfPages(bytes, options = {}) {
         text: normalizeText(page.text).replace(/\n?--\s*\d+\s+of\s+\d+\s*--\s*$/i, "").trim(),
       }))
       .filter((page) => page.text.length > 0);
+    if (pages.some(page => page.text.includes("\0")) || pages.length > pageCount) {
+      throw new PdfIngestionError("Invalid PDF text or page metadata.");
+    }
+    if (pages.reduce((n, page) => n + page.text.length, 0) > 50000) {
+      throw new PdfIngestionError("Extracted PDF text exceeds 50,000 characters. Split the PDF.", 413, "PDF_TEXT_SIZE");
+    }
     if (!pages.length) {
       throw new PdfIngestionError(
         "No selectable text was found. This may be a scanned/image-only PDF; OCR is not included yet.",

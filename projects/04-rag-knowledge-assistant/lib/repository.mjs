@@ -34,27 +34,25 @@ export async function deleteDocument(id) {
   return storageMode() === "postgres" ? deletePostgresDocument(id) : deleteFile(id);
 }
 
+const candidateK = 10;
+
+export function rankFileDocuments(documents, vector, options = {}) {
+  if (retrievalStrategy(options.strategy) === "semantic") return rankChunks(documents, vector, options);
+  const semantic = rankChunks(documents, vector, { topK: candidateK, minScore: options.minScore ?? 0.16 });
+  const keywords = keywordFileCandidates(documents, vector, options.question || "", candidateK);
+  return fuseRanks(semantic, keywords, options.topK ?? 3);
+}
+
 export async function retrieveChunks(vector, model, options = {}) {
   const strategy = retrievalStrategy(options.strategy ?? "semantic");
-  // No behavior changes for callers that omit the strategy.
-  if (strategy === "semantic") {
-    if (storageMode() === "postgres") return searchPostgresChunks(vector, model, options);
+  if (storageMode() === "file") {
     const index = await readIndex();
-    return rankChunks(index.documents.filter(doc => doc.embedModel === model), vector, options);
+    return rankFileDocuments(index.documents.filter(doc => doc.embedModel === model), vector, options);
   }
+  if (strategy === "semantic") return searchPostgresChunks(vector, model, options);
   const topK = options.topK ?? 3;
   if (!Number.isInteger(topK) || topK < 1 || topK > 10) throw new RangeError("topK must be 1–10.");
-  const question = options.question || "";
-  // Use a bounded candidate pool for both ranking systems. RRF then reranks it.
-  const candidateK = 10;
-  if (storageMode() === "postgres") {
-    const semantic = await searchPostgresChunks(vector, model, { topK: candidateK, minScore: options.minScore ?? 0.16 });
-    const keywords = await searchPostgresKeywordChunks(vector, model, question, { topK: candidateK });
-    return fuseRanks(semantic, keywords, topK);
-  }
-  const index = await readIndex();
-  const documents = index.documents.filter(doc => doc.embedModel === model);
-  const semantic = rankChunks(documents, vector, { topK: candidateK, minScore: options.minScore ?? 0.16 });
-  const keywords = keywordFileCandidates(documents, vector, question, candidateK);
+  const semantic = await searchPostgresChunks(vector, model, { topK: candidateK, minScore: options.minScore ?? 0.16 });
+  const keywords = await searchPostgresKeywordChunks(vector, model, options.question || "", { topK: candidateK });
   return fuseRanks(semantic, keywords, topK);
 }

@@ -4,10 +4,13 @@ export async function* readNdjson(readable, { signal, maxLineChars = 65536 } = {
   const reader = readable.getReader();
   const decoder = new TextDecoder();
   let pending = "";
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
     while (true) {
       if (signal?.aborted) throw signal.reason ?? new Error("Stream aborted");
       const { done, value } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       pending += decoder.decode(value, { stream: true });
       let boundary;
@@ -27,6 +30,7 @@ export async function* readNdjson(readable, { signal, maxLineChars = 65536 } = {
       yield JSON.parse(pending.trim());
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }

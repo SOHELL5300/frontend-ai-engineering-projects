@@ -28,7 +28,9 @@ function connectionPool() {
     pool = new Pool({
       connectionString: process.env.DATABASE_URL, max: 5,
       connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000,
+      statement_timeout: 15000, query_timeout: 20000, allowExitOnIdle: true,
     });
+    pool.on("error", () => console.error("[RAG] Idle database connection lost."));
   }
   return pool;
 }
@@ -47,7 +49,7 @@ function safeError(error) {
   if (error?.code === "42P01" || error?.code === "42704") {
     return new StorageError("Database tables or pgvector are missing. Run npm run db:migrate.", 503, "DB_MIGRATION_REQUIRED");
   }
-  console.error("[RAG] Database failure:", error?.code || error?.name || "unknown");
+  console.error("[RAG] Database request failed.");
   return new StorageError("Unable to access the configured PostgreSQL database.", 503, "DB_UNAVAILABLE");
 }
 

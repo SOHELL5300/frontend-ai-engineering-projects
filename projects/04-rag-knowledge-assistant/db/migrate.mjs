@@ -21,7 +21,7 @@ if (!process.env.DATABASE_URL) {
       client.release();
     }
   } catch (error) {
-    console.error("Migration failed:", error.message);
+    console.error("Migration failed. Check the database connection, permissions and pgvector installation.");
     process.exitCode = 1;
   } finally {
     await pool.end();

@@ -1,5 +1,7 @@
+import { parsePdf } from "../../../../lib/pdf-process.mjs";
+import { localRoute } from "../../../../lib/access.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { MAX_PDF_BYTES, PdfIngestionError, extractPdfPages, validatePdfFile } from "../../../../lib/pdf.mjs";
+import { PdfIngestionError, validatePdfFile } from "../../../../lib/pdf.mjs";
 import { preparePdfChunks } from "../../../../lib/pdf-ingest.mjs";
 import { EMBED_MODEL, embedTexts, OllamaError } from "../../../../lib/ollama.mjs";
 import { saveDocument } from "../../../../lib/repository.mjs";
@@ -7,24 +9,15 @@ import { StorageError } from "../../../../lib/postgres.mjs";
 
 export const runtime = "nodejs";
 
-export async function POST(request) {
-  const announcedLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(announcedLength) && announcedLength > MAX_PDF_BYTES + 1024 * 64) {
-    return Response.json({ error: "Upload exceeds the 4 MB PDF limit.", code: "PDF_SIZE" }, { status: 413 });
-  }
+export const POST = localRoute("write", "pdf", async (request, file) => {
   try {
-    let form;
-    try { form = await request.formData(); } catch {
-      throw new PdfIngestionError("Unable to read the PDF upload.", 400, "PDF_FORM");
-    }
-    const file = form.get("file");
     validatePdfFile(file);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const parsed = await extractPdfPages(bytes);
+    const parsed = await parsePdf(bytes, request.signal);
     const prepared = preparePdfChunks(parsed.pages);
     // Use bytes for PDF deduplication. The original uploaded file is not persisted.
     const contentHash = createHash("sha256").update(bytes).digest("hex");
-    const vectors = await embedTexts(prepared.chunks.map((chunk) => chunk.text));
+    const vectors = await embedTexts(prepared.chunks.map((chunk) => chunk.text), { signal: request.signal });
     const dimensions = vectors[0]?.length;
     if (!dimensions || vectors.some((vector) => vector.length !== dimensions)) {
       throw new OllamaError("Ollama returned inconsistent PDF embedding dimensions.");
@@ -37,6 +30,7 @@ export async function POST(request) {
       contentHash, embedModel: EMBED_MODEL,
       chunks: prepared.chunks.map((chunk, i) => ({ ...chunk, embedding: vectors[i] })),
     };
+    request.signal.throwIfAborted();
     const result = await saveDocument(document);
     return Response.json(result, { status: result.created ? 201 : 200 });
   } catch (error) {
@@ -46,7 +40,6 @@ export async function POST(request) {
     if (error instanceof OllamaError || error instanceof StorageError) {
       return Response.json({ error: error.message, code: error.code }, { status: error.status });
     }
-    console.error("[RAG] Failed to ingest PDF", error);
     return Response.json({ error: "PDF ingestion failed unexpectedly." }, { status: 500 });
   }
-}
+});

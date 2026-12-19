@@ -1,14 +1,11 @@
+import { localRoute } from "../../../lib/access.mjs";
 import { EMBED_MODEL, embedTexts, answerWithContext, OllamaError } from "../../../lib/ollama.mjs";
 import { countDocuments, retrieveChunks } from "../../../lib/repository.mjs";
 import { StorageError } from "../../../lib/postgres.mjs";
 
 export const runtime = "nodejs";
 
-export async function POST(request) {
-  let body;
-  try { body = await request.json(); } catch {
-    return Response.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+export const POST = localRoute("ask", "question", async (request, body) => {
   const question = typeof body?.question === "string" ? body.question.trim() : "";
   if (question.length < 3 || question.length > 500) {
     return Response.json({ error: "Question must be between 3 and 500 characters." }, { status: 400 });
@@ -25,7 +22,7 @@ export async function POST(request) {
     if (!count.matching) {
       return Response.json({ error: "The embedding model changed. Re-ingest your documents using the currently configured model." }, { status: 409 });
     }
-    const [queryEmbedding] = await embedTexts([question]);
+    const [queryEmbedding] = await embedTexts([question], { signal: request.signal });
     const sources = await retrieveChunks(queryEmbedding, EMBED_MODEL, { topK: 3, minScore: 0.16, strategy, question });
     if (!sources.length) {
       return Response.json({
@@ -33,7 +30,7 @@ export async function POST(request) {
         sources: [], grounded: false, strategy,
       });
     }
-    const answer = await answerWithContext(question, sources);
+    const answer = await answerWithContext(question, sources, { signal: request.signal });
     return Response.json({
       answer, grounded: true, strategy,
       sources: sources.map((source, index) => ({
@@ -52,4 +49,4 @@ export async function POST(request) {
       ...(error instanceof OllamaError || error instanceof StorageError ? { code: error.code } : {}),
     }, { status: error instanceof OllamaError || error instanceof StorageError ? error.status : 500 });
   }
-}
+});

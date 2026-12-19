@@ -1,3 +1,4 @@
+import { localRoute } from "../../../../lib/access.mjs";
 import { EMBED_MODEL, embedTexts, streamAnswerWithContext, OllamaError } from "../../../../lib/ollama.mjs";
 import { countDocuments, retrieveChunks } from "../../../../lib/repository.mjs";
 import { StorageError } from "../../../../lib/postgres.mjs";
@@ -18,11 +19,7 @@ function sourceDTO(source, index) {
   };
 }
 
-export async function POST(request) {
-  let body;
-  try { body = await request.json(); } catch {
-    return Response.json({ error: "Invalid JSON body." }, { status: 400 });
-  }
+export const POST = localRoute("ask", "question", async (request, body) => {
   const question = typeof body?.question === "string" ? body.question.trim() : "";
   const strategy = body?.strategy ?? "semantic";
   if (strategy !== "semantic" && strategy !== "hybrid") {
@@ -49,7 +46,7 @@ export async function POST(request) {
           if (abort.signal.aborted) return;
           if (!count.total) throw new StorageError("Add a document to the knowledge base first.", 409, "NO_DOCUMENTS");
           if (!count.matching) throw new StorageError("The embedding model changed. Re-ingest your documents using the current embedding model.", 409, "EMBED_MODEL_MISMATCH");
-          const [embedding] = await embedTexts([question]);
+          const [embedding] = await embedTexts([question], { signal: abort.signal });
           if (abort.signal.aborted) return;
           const sources = await retrieveChunks(embedding, EMBED_MODEL, { topK: 3, minScore: 0.16, strategy, question });
           if (abort.signal.aborted) return;
@@ -67,7 +64,6 @@ export async function POST(request) {
           }
         } catch (error) {
           if (!abort.signal.aborted) {
-            console.error("[RAG] Stream failed:", error?.code || error?.name || "unknown");
             send({
               type: "error",
               code: error instanceof OllamaError || error instanceof StorageError ? error.code : "STREAM_ERROR",
@@ -95,4 +91,4 @@ export async function POST(request) {
       "x-accel-buffering": "no",
     },
   });
-}
+});
