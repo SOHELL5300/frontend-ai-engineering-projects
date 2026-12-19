@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
-import { listPostgresDocuments, countPostgresDocuments, savePostgresDocument, deletePostgresDocument, searchPostgresChunks } from "../lib/postgres.mjs";
+import { listPostgresDocuments, countPostgresDocuments, savePostgresDocument, deletePostgresDocument, searchPostgresChunks, searchPostgresKeywordChunks } from "../lib/postgres.mjs";
 
 test("pgvector integration: CRUD, deduplication, cosine search and page citations", {
   skip: process.env.RAG_PG_INTEGRATION !== "true" || !process.env.DATABASE_URL,
@@ -30,6 +30,10 @@ test("pgvector integration: CRUD, deduplication, cosine search and page citation
     assert.equal(hits[0].chunkIndex, 1);
     assert.ok(Math.abs(hits[0].score-1)<0.00001);
     assert.deepEqual(await searchPostgresChunks([1,0], model), []);
+    const lexical = await searchPostgresKeywordChunks([0,1,0], model, "CITATION-PAGE-TWO-731", { topK: 3 });
+    assert.ok(lexical.some(hit => hit.documentId === doc.id && hit.pageNumber === 2),
+      "PostgreSQL keyword search must retrieve the page-2 acceptance code");
+    assert.deepEqual(await searchPostgresKeywordChunks([1,0,0], model, "the and is"), []);
   } finally {
     assert.equal(await deletePostgresDocument(doc.id), true);
     assert.equal(await deletePostgresDocument(doc.id), false);

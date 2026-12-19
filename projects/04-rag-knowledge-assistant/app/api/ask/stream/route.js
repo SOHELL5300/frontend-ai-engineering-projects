@@ -11,6 +11,10 @@ function sourceDTO(source, index) {
     citation: index + 1, title: source.title, documentId: source.documentId,
     chunkIndex: source.chunkIndex, pageNumber: source.pageNumber, sourceType: source.sourceType,
     excerpt: source.text, similarity: Number(source.score.toFixed(3)),
+    ...(source.fusionScore !== undefined ? {
+      semanticRank: source.semanticRank, keywordRank: source.keywordRank,
+      fusionScore: Number(source.fusionScore.toFixed(5)),
+    } : {}),
   };
 }
 
@@ -20,6 +24,10 @@ export async function POST(request) {
     return Response.json({ error: "Invalid JSON body." }, { status: 400 });
   }
   const question = typeof body?.question === "string" ? body.question.trim() : "";
+  const strategy = body?.strategy ?? "semantic";
+  if (strategy !== "semantic" && strategy !== "hybrid") {
+    return Response.json({ error: "Retrieval strategy must be semantic or hybrid." }, { status: 400 });
+  }
   if (question.length < 3 || question.length > 500) {
     return Response.json({ error: "Question must be between 3 and 500 characters." }, { status: 400 });
   }
@@ -43,9 +51,9 @@ export async function POST(request) {
           if (!count.matching) throw new StorageError("The embedding model changed. Re-ingest your documents using the current embedding model.", 409, "EMBED_MODEL_MISMATCH");
           const [embedding] = await embedTexts([question]);
           if (abort.signal.aborted) return;
-          const sources = await retrieveChunks(embedding, EMBED_MODEL, { topK: 3, minScore: 0.16 });
+          const sources = await retrieveChunks(embedding, EMBED_MODEL, { topK: 3, minScore: 0.16, strategy, question });
           if (abort.signal.aborted) return;
-          send({ type: "sources", sources: sources.map(sourceDTO) });
+          send({ type: "sources", sources: sources.map(sourceDTO), strategy });
           if (!sources.length) {
             send({ type: "token", text: "I could not find sufficiently relevant information in your uploaded documents." });
             send({ type: "done", grounded: false });

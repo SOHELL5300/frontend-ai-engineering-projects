@@ -22,6 +22,7 @@ export default function Studio() {
   const [title, setTitle] = useState("RAG Introduction");
   const [content, setContent] = useState(SAMPLE);
   const [question, setQuestion] = useState("What happens during the indexing stage?");
+  const [retrievalStrategy, setRetrievalStrategy] = useState("semantic");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -89,7 +90,7 @@ export default function Studio() {
       const response = await fetch("/api/ask/stream", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ question: prompt }),
+        body: JSON.stringify({ question: prompt, strategy: retrievalStrategy }),
         cache: "no-store",
         signal: controller.signal,
       });
@@ -319,6 +320,12 @@ export default function Studio() {
               {["What is RAG?", "How are documents indexed?", "Why do citations matter?"].map((prompt) => <button type="button" key={prompt} onClick={() => setQuestion(prompt)}>{prompt} ↗</button>)}
             </div>
             <form className="askbox" onSubmit={ask}>
+              <label htmlFor="retrieval-strategy">RETRIEVAL STRATEGY</label>
+              <select id="retrieval-strategy" value={retrievalStrategy} disabled={loading === "ask"}
+                onChange={(event) => setRetrievalStrategy(event.target.value)}>
+                <option value="semantic">Semantic search (V5 baseline)</option>
+                <option value="hybrid">Hybrid search + reciprocal-rank fusion (V6)</option>
+              </select>
               <label htmlFor="question">YOUR QUESTION</label>
               <textarea id="question" rows={3} maxLength={500} value={question} onChange={(event) => setQuestion(event.target.value)}/>
               <div className="formbottom"><span>{question.length}/500</span>
@@ -327,7 +334,7 @@ export default function Studio() {
             </form>
             {result ? <div className="answer" aria-live="polite">
               <div className="answerheader">
-                <span>✦ AI ANSWER</span>
+                <span>✦ AI ANSWER · {retrievalStrategy === "hybrid" ? "Hybrid" : "Semantic"}</span>
                 <span>{answerStatus === "retrieving" ? "Retrieving sources…" : answerStatus === "generating" ? "Generating…" : answerStatus === "stopped" ? "Stopped" : answerStatus === "error" ? "Interrupted" : "Complete"} · {result.sources.length} source passages</span>
               </div>
               <article>{result.answer || (answerStatus === "retrieving" ? "Searching your knowledge base…" : "Preparing your answer…")}</article>
@@ -341,7 +348,9 @@ export default function Studio() {
                 {result.sources.map((source) => <details key={source.documentId + "-" + source.chunkIndex}>
                   <summary>
                     <span className="source-reference">[{source.citation}] {source.title}{source.pageNumber ? " · Page " + source.pageNumber : ""}{" · Chunk " + (source.chunkIndex + 1)}</span>{" · "}
-                    <span className="similarity-label">Similarity: {Math.round(source.similarity * 100)}%</span>
+                    <span className="similarity-label">Similarity: {Math.round(source.similarity * 100)}%
+                      {source.fusionScore !== undefined ? " · Semantic #" + (source.semanticRank ?? "—") + " / Keyword #" + (source.keywordRank ?? "—") : ""}
+                    </span>
                   </summary>
                   <p>{source.excerpt}</p>
                 </details>)}

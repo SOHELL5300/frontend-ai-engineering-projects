@@ -13,6 +13,10 @@ export async function POST(request) {
   if (question.length < 3 || question.length > 500) {
     return Response.json({ error: "Question must be between 3 and 500 characters." }, { status: 400 });
   }
+  const strategy = body?.strategy ?? "semantic";
+  if (strategy !== "semantic" && strategy !== "hybrid") {
+    return Response.json({ error: "Retrieval strategy must be semantic or hybrid." }, { status: 400 });
+  }
   try {
     const count = await countDocuments(EMBED_MODEL);
     if (!count.total) {
@@ -22,20 +26,24 @@ export async function POST(request) {
       return Response.json({ error: "The embedding model changed. Re-ingest your documents using the currently configured model." }, { status: 409 });
     }
     const [queryEmbedding] = await embedTexts([question]);
-    const sources = await retrieveChunks(queryEmbedding, EMBED_MODEL, { topK: 3, minScore: 0.16 });
+    const sources = await retrieveChunks(queryEmbedding, EMBED_MODEL, { topK: 3, minScore: 0.16, strategy, question });
     if (!sources.length) {
       return Response.json({
         answer: "I could not find sufficiently relevant information in your uploaded documents.",
-        sources: [], grounded: false,
+        sources: [], grounded: false, strategy,
       });
     }
     const answer = await answerWithContext(question, sources);
     return Response.json({
-      answer, grounded: true,
+      answer, grounded: true, strategy,
       sources: sources.map((source, index) => ({
         citation: index + 1, title: source.title, documentId: source.documentId,
         chunkIndex: source.chunkIndex, pageNumber: source.pageNumber, sourceType: source.sourceType,
         excerpt: source.text, similarity: Number(source.score.toFixed(3)),
+        ...(strategy === "hybrid" ? {
+          semanticRank: source.semanticRank, keywordRank: source.keywordRank,
+          fusionScore: Number(source.fusionScore.toFixed(5)),
+        } : {}),
       })),
     });
   } catch (error) {
